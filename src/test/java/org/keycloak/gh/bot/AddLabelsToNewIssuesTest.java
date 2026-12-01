@@ -23,7 +23,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-public class AddAreaLabelToBugsTest {
+public class AddLabelsToNewIssuesTest {
 
     private GHEventPayload.Issue issuePayload;
     private GHIssue issue;
@@ -62,7 +62,7 @@ public class AddAreaLabelToBugsTest {
         when(issue.getBody()).thenReturn(body);
         when(issue.getLabels()).thenReturn(List.of(kindBugLabel));
 
-        new AddAreaLabelToBugs().onOpen(issuePayload);
+        new AddLabelsToNewIssues().onOpen(issuePayload);
 
         verify(issue, never()).addLabels("kind/bug");
         verify(issue, never()).addLabels("status/triage");
@@ -76,7 +76,7 @@ public class AddAreaLabelToBugsTest {
         when(issue.getBody()).thenReturn(body);
         when(issue.getLabels()).thenReturn(Collections.emptyList());
 
-        new AddAreaLabelToBugs().onOpen(issuePayload);
+        new AddLabelsToNewIssues().onOpen(issuePayload);
 
         verify(issue).addLabels("kind/bug");
         verify(issue).addLabels("status/triage");
@@ -90,7 +90,7 @@ public class AddAreaLabelToBugsTest {
         when(issue.getBody()).thenReturn(body);
         when(issue.getLabels()).thenReturn(Collections.emptyList());
 
-        new AddAreaLabelToBugs().onOpen(issuePayload);
+        new AddLabelsToNewIssues().onOpen(issuePayload);
 
         verify(issue, never()).addLabels("kind/bug");
         verify(issue).addLabels("kind/enhancement");
@@ -104,7 +104,7 @@ public class AddAreaLabelToBugsTest {
         when(issue.getBody()).thenReturn(body);
         when(issue.getLabels()).thenReturn(Collections.emptyList());
 
-        new AddAreaLabelToBugs().onOpen(issuePayload);
+        new AddLabelsToNewIssues().onOpen(issuePayload);
 
         verify(issue, never()).addLabels("kind/bug");
         verify(issue, never()).addLabels("status/triage");
@@ -118,7 +118,7 @@ public class AddAreaLabelToBugsTest {
         when(issue.getBody()).thenReturn(body);
         when(issue.getLabels()).thenReturn(List.of(kindEnhancementLabel));
 
-        new AddAreaLabelToBugs().onOpen(issuePayload);
+        new AddLabelsToNewIssues().onOpen(issuePayload);
 
         verify(issue, never()).addLabels("kind/bug");
         verify(issue, never()).addLabels("status/triage");

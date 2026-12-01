@@ -14,7 +14,7 @@ import java.io.IOException;
  * For enhancement and feature: adds the kind label and status/triage.
  * For tasks: adds kind/task.
  */
-public class AddAreaLabelToBugs {
+public class AddLabelsToNewIssues {
 
     void onOpen(@Issue.Opened GHEventPayload.Issue issuePayload) throws IOException {
         GHIssue issue = issuePayload.getIssue();
