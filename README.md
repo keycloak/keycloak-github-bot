@@ -29,6 +29,28 @@ When a PR is merged into `main` or a `release/*` branch, the issues it closes (f
 get the next `release/` label and lose the `backport/` label of the target branch.
 The branches and tags of the repository configured as `repository.mainRepository` always determine the next version, also for PRs merged in other repositories where the bot is installed.
 
+### Set a CVE due date when requesting a CVE
+
+After the initial `@security secalert <subject>` email succeeds, the bot fills the issue's
+`Due date` field using its severity label and the [resolution SLA](https://github.com/keycloak/keycloak-private#understanding-severity-ratings).
+It preserves an existing date. Follow-up emails do not change the deadline.
+
+Day one is the day after the command comment's UTC creation date. Business days exclude Saturdays,
+Sundays and any dates set in `bot.security.sla.holidays` (a comma-separated list of ISO dates,
+for example `2026-01-01,2026-12-25`). The default calendar excludes weekends only.
+
+For `severity/kev`, the bot uses the date CISA added the CVE to its catalog, regardless of other labels.
+It looks up a single CVE ID from the issue title in the [public KEV catalog](https://github.com/cisagov/kev-data)
+downloaded from GitHub. No issue details are sent to the catalog.
+
+The bot records the request date and any missing inputs or update failures in a comment.
+Pending updates are retried when severity labels change or the CVE is assigned. Use
+`@security due-date` in a new comment to retry a pending update without sending email.
+Keep the bot's original comment so it can recover the request date and recognize duplicate deliveries.
+
+The GitHub App needs access to the organization's `Due date` date field and permission to read and
+update issue field values in the private repository.
+
 ## Testing changes to the application
 
 To test changes to the application you need:

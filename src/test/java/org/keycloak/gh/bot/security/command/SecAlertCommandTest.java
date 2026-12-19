@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import org.keycloak.gh.bot.labels.Status;
 import org.keycloak.gh.bot.security.common.Constants;
 import org.keycloak.gh.bot.security.email.MailSender;
+import org.keycloak.gh.bot.security.sla.CveDueDates;
 import org.kohsuke.github.GHEventPayload;
 import org.kohsuke.github.GHIssue;
 import org.kohsuke.github.GHIssueComment;
@@ -39,6 +40,7 @@ class SecAlertCommandTest {
     void setUp() throws Exception {
         mailSender = mock(MailSender.class);
         command = new SecAlertCommand();
+        command.dueDates = mock(CveDueDates.class);
 
         setField(command, "mailSender", mailSender);
         setField(command, "secAlertTo", "secalert@redhat.com");
@@ -75,11 +77,53 @@ class SecAlertCommandTest {
 
         verify(mailSender).sendNewEmail("secalert@redhat.com", "keycloak-security@googlegroups.com",
                 "CVE-2026-1234 XSS in admin console - #GHI-42", "Please triage this vulnerability.");
-        verify(issue, never()).comment(anyString());
+        verify(command.dueDates).sent(payload);
         verify(issue).removeLabels(Status.TRIAGE.toLabel());
         verify(issue).addLabels(Status.CVE_REQUESTED.toLabel());
         verify(issue).setTitle("[CVE-TBD] Wildcard Redirect URI vulnerability");
         verify(comment).createReaction(ReactionContent.PLUS_ONE);
+    }
+
+    @Test
+    void replayOfInitialCommandDoesNotSendEvenAfterSecAlertResponds() throws Exception {
+        when(comment.getBody()).thenReturn("@security secalert Subject\n\nDescription");
+        setupSubject("Subject");
+        setupIssueComments(Constants.SECALERT_THREAD_ID_PREFIX + " abc123", "request receipt");
+        when(command.dueDates.isRedelivery(any(), eq("IC_abc123"))).thenReturn(false, true);
+
+        command.run(payload);
+
+        verifyNoInteractions(mailSender);
+        verify(command.dueDates, never()).sent(any());
+    }
+
+    @Test
+    void receiptFailureDoesNotUndoASuccessfulSend() throws Exception {
+        when(comment.getBody()).thenReturn("@security secalert Subject\n\nDescription");
+        setupSubject("Subject");
+        setupIssueComments();
+        when(mailSender.sendNewEmail(anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(Optional.of("abc123"));
+        doThrow(new IOException("Comment unavailable")).when(command.dueDates).sent(payload);
+
+        command.run(payload);
+
+        verify(issue).addLabels(Status.CVE_REQUESTED.toLabel());
+        verify(comment).createReaction(ReactionContent.PLUS_ONE);
+    }
+
+    @Test
+    void retryOnlyUpdatesTheDate() throws Exception {
+        var retry = new DueDateCommand();
+        retry.dueDates = command.dueDates;
+        when(comment.getBody()).thenReturn("@security due-date");
+        when(retry.dueDates.retry(payload, issue)).thenReturn(true);
+
+        retry.run(payload);
+
+        verify(retry.dueDates).retry(payload, issue);
+        verify(comment).createReaction(ReactionContent.PLUS_ONE);
+        verifyNoInteractions(mailSender);
     }
 
     @Test
@@ -134,6 +178,7 @@ class SecAlertCommandTest {
         });
 
         SecAlertCommand secondCommand = new SecAlertCommand();
+        secondCommand.dueDates = command.dueDates;
         secondCommand.unparsedArgs = new ArrayList<>(List.of("Race", "Condition"));
         setField(secondCommand, "mailSender", mailSender);
         setField(secondCommand, "secAlertTo", "secalert@redhat.com");
@@ -164,6 +209,7 @@ class SecAlertCommandTest {
 
         command.run(payload);
 
+        verify(command.dueDates, never()).sent(any());
         verify(comment).createReaction(ReactionContent.MINUS_ONE);
         verify(issue, never()).comment(anyString());
     }
@@ -191,6 +237,7 @@ class SecAlertCommandTest {
 
         command.run(payload);
 
+        verify(command.dueDates, never()).sent(any());
         verify(mailSender).sendThreadedEmail("abc123def456", "secalert@redhat.atlassian.net",
                 "keycloak-security@googlegroups.com", "This is a follow-up reply.");
         verify(mailSender, never()).sendNewEmail(anyString(), anyString(), anyString(), anyString());
@@ -207,6 +254,7 @@ class SecAlertCommandTest {
 
         command.run(payload);
 
+        verify(command.dueDates, never()).sent(any());
         verify(comment).createReaction(ReactionContent.MINUS_ONE);
     }
 

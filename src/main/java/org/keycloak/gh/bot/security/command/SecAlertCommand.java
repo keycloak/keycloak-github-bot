@@ -7,6 +7,7 @@ import org.jboss.logging.Logger;
 import org.keycloak.gh.bot.labels.Status;
 import org.keycloak.gh.bot.security.common.Constants;
 import org.keycloak.gh.bot.security.email.MailSender;
+import org.keycloak.gh.bot.security.sla.CveDueDates;
 import org.kohsuke.github.GHEventPayload;
 import org.kohsuke.github.GHIssue;
 import org.kohsuke.github.GHLabel;
@@ -31,6 +32,9 @@ public class SecAlertCommand extends CommandParser implements BotCommand {
     @Inject
     MailSender mailSender;
 
+    @Inject
+    CveDueDates dueDates;
+
     @ConfigProperty(name = "secalert.email.to")
     String secAlertTo;
 
@@ -48,7 +52,18 @@ public class SecAlertCommand extends CommandParser implements BotCommand {
         String subject = String.join(" ", unparsedArgs);
         String body = msg.get().body();
 
-        Optional<String> existingThreadId = findThreadId(payload, SECALERT_THREAD_ID_PATTERN);
+        String commandId = payload.getComment().getNodeId();
+        Optional<String> existingThreadId = Optional.empty();
+        for (var comment : payload.getIssue().queryComments().list()) {
+            if (dueDates.isRedelivery(comment, commandId)) {
+                LOGGER.infof("Skipping redelivery of SecAlert request %s", commandId);
+                return;
+            }
+            if (comment.getBody() != null && existingThreadId.isEmpty()) {
+                var match = SECALERT_THREAD_ID_PATTERN.matcher(comment.getBody());
+                if (match.find()) existingThreadId = Optional.of(match.group(1));
+            }
+        }
 
         if (existingThreadId.isPresent()) {
             replyToExistingThread(payload, existingThreadId.get(), body);
@@ -72,6 +87,12 @@ public class SecAlertCommand extends CommandParser implements BotCommand {
         if (threadId.isEmpty()) {
             fail(payload, "Failed to send email to SecAlert via Gmail API.");
             return;
+        }
+
+        try {
+            dueDates.sent(payload);
+        } catch (IOException | RuntimeException e) {
+            LOGGER.errorf(e, "SecAlert email sent but could not record the due date status for issue #%d", issue.getNumber());
         }
 
         Set<String> currentLabels = issue.getLabels().stream().map(GHLabel::getName).collect(Collectors.toSet());
