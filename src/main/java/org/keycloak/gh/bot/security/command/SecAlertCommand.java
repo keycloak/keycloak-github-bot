@@ -13,6 +13,7 @@ import org.kohsuke.github.GHIssue;
 import org.kohsuke.github.GHLabel;
 
 import java.io.IOException;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -89,6 +90,7 @@ public class SecAlertCommand extends CommandParser implements BotCommand {
             return;
         }
 
+        assignMissingSeverity(payload, body);
         try {
             dueDates.sent(payload);
         } catch (IOException | RuntimeException e) {
@@ -106,6 +108,29 @@ public class SecAlertCommand extends CommandParser implements BotCommand {
             issue.setTitle(Constants.CVE_TBD_PREFIX + " " + title);
         }
         success(payload);
+    }
+
+    private void assignMissingSeverity(GHEventPayload.IssueComment payload, String body) {
+        GHIssue issue = payload.getIssue();
+        if (hasSeverity(issue)) return;
+
+        var severity = CvssSeverity.fromRequest(body);
+        if (severity.isEmpty()) return;
+
+        try {
+            // The webhook snapshot may predate a maintainer's classification.
+            var current = payload.getRepository().getIssue(issue.getNumber());
+            if (!hasSeverity(current)) {
+                current.addLabels(severity.get());
+            }
+        } catch (IOException | RuntimeException e) {
+            LOGGER.warnf(e, "SecAlert request sent but could not assign severity to issue #%d", issue.getNumber());
+        }
+    }
+
+    private boolean hasSeverity(GHIssue issue) {
+        return issue.getLabels().stream()
+                .anyMatch(label -> label.getName().toLowerCase(Locale.ROOT).startsWith("severity/"));
     }
 
     private void replyToExistingThread(GHEventPayload.IssueComment payload, String threadId, String body) throws IOException {

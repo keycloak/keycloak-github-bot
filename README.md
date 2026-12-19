@@ -35,6 +35,11 @@ After the initial `@security secalert <subject>` email succeeds, the bot fills t
 `Due date` field using its severity label and the [resolution SLA](https://github.com/keycloak/keycloak-private#understanding-severity-ratings).
 It preserves an existing date. Follow-up emails do not change the deadline.
 
+Any existing `severity/*` label takes precedence. If none is present, the bot looks for an explicit
+CVSS score in the outgoing request, such as `CVSS: 7.5 High` or a CVSS 3.1 vector followed by
+`(5.4 Medium)` or `— 5.4 Medium`. It assigns low (0.1–3.9), medium (4.0–6.9), high (7.0–8.9)
+or critical (9.0–10.0). Without a usable score, severity and an empty due date stay unset.
+
 Day one is the day after the command comment's UTC creation date. Business days exclude Saturdays,
 Sundays and any dates set in `bot.security.sla.holidays` (a comma-separated list of ISO dates,
 for example `2026-01-01,2026-12-25`). The default calendar excludes weekends only.
