@@ -2,9 +2,12 @@ package org.keycloak.gh.bot.security.command;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.keycloak.gh.bot.labels.Status;
 import org.keycloak.gh.bot.security.common.Constants;
 import org.keycloak.gh.bot.security.email.MailSender;
+import org.keycloak.gh.bot.security.sla.CveDueDates;
 import org.kohsuke.github.GHEventPayload;
 import org.kohsuke.github.GHIssue;
 import org.kohsuke.github.GHIssueComment;
@@ -39,6 +42,7 @@ class SecAlertCommandTest {
     void setUp() throws Exception {
         mailSender = mock(MailSender.class);
         command = new SecAlertCommand();
+        command.dueDates = mock(CveDueDates.class);
 
         setField(command, "mailSender", mailSender);
         setField(command, "secAlertTo", "secalert@redhat.com");
@@ -75,11 +79,127 @@ class SecAlertCommandTest {
 
         verify(mailSender).sendNewEmail("secalert@redhat.com", "keycloak-security@googlegroups.com",
                 "CVE-2026-1234 XSS in admin console - #GHI-42", "Please triage this vulnerability.");
-        verify(issue, never()).comment(anyString());
+        verify(command.dueDates).sent(payload);
         verify(issue).removeLabels(Status.TRIAGE.toLabel());
         verify(issue).addLabels(Status.CVE_REQUESTED.toLabel());
         verify(issue).setTitle("[CVE-TBD] Wildcard Redirect URI vulnerability");
         verify(comment).createReaction(ReactionContent.PLUS_ONE);
+    }
+
+    private void prepareRequest(String body) throws IOException {
+        when(comment.getBody()).thenReturn("@security secalert Request\n\n" + body);
+        setupSubject("Request");
+        setupIssueComments();
+        when(mailSender.sendNewEmail(anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(Optional.of("abc123"));
+    }
+
+    @Test
+    void assignsSeverityBeforeCalculatingDueDate() throws Exception {
+        prepareRequest("**CVSS Score**\n\nCVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:L/I:L/A:N — 5.4 Medium");
+        when(payload.getRepository().getIssue(42)).thenReturn(issue);
+
+        command.run(payload);
+
+        var order = inOrder(mailSender, issue, command.dueDates);
+        order.verify(mailSender).sendNewEmail(anyString(), anyString(), anyString(), anyString());
+        order.verify(issue).addLabels("severity/medium");
+        order.verify(command.dueDates).sent(payload);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"severity/high", "severity/kev", "severity/important", "Severity/Low"})
+    void existingSeverityAlwaysWins(String label) throws Exception {
+        prepareRequest("CVSS: 9.8 Critical");
+        setupIssueLabels(label);
+
+        command.run(payload);
+
+        verify(payload.getRepository(), never()).getIssue(anyInt());
+        verify(issue, never()).addLabels(startsWith("severity/"));
+        verify(issue, never()).removeLabels(any(String[].class));
+        verify(command.dueDates).sent(payload);
+    }
+
+    @Test
+    void respectsSeverityAddedAfterWebhookWasCreated() throws Exception {
+        prepareRequest("CVSS: 9.8 Critical");
+        var current = mock(GHIssue.class);
+        var label = mock(GHLabel.class);
+        when(label.getName()).thenReturn("severity/medium");
+        when(current.getLabels()).thenReturn(List.of(label));
+        when(payload.getRepository().getIssue(42)).thenReturn(current);
+
+        command.run(payload);
+
+        verify(current, never()).addLabels(any(String[].class));
+        verify(issue, never()).addLabels(startsWith("severity/"));
+        verify(command.dueDates).sent(payload);
+    }
+
+    @Test
+    void noScoreLeavesSeverityUnset() throws Exception {
+        prepareRequest("No score provided");
+
+        command.run(payload);
+
+        verify(issue, never()).addLabels(startsWith("severity/"));
+        verify(command.dueDates).sent(payload);
+    }
+
+    @Test
+    void failedLabelUpdateStillRecordsTheOriginalRequest() throws Exception {
+        prepareRequest("CVSS: 7.5");
+        when(payload.getRepository().getIssue(42)).thenReturn(issue);
+        when(issue.addLabels("severity/high")).thenThrow(new IOException("Label update failed"));
+
+        command.run(payload);
+
+        verify(command.dueDates).sent(payload);
+        verify(issue).addLabels(Status.CVE_REQUESTED.toLabel());
+        verify(comment).createReaction(ReactionContent.PLUS_ONE);
+    }
+
+    @Test
+    void replayOfInitialCommandDoesNotSendEvenAfterSecAlertResponds() throws Exception {
+        when(comment.getBody()).thenReturn("@security secalert Subject\n\nDescription");
+        setupSubject("Subject");
+        setupIssueComments(Constants.SECALERT_THREAD_ID_PREFIX + " abc123", "request receipt");
+        when(command.dueDates.isRedelivery(any(), eq("IC_abc123"))).thenReturn(false, true);
+
+        command.run(payload);
+
+        verifyNoInteractions(mailSender);
+        verify(command.dueDates, never()).sent(any());
+    }
+
+    @Test
+    void receiptFailureDoesNotUndoASuccessfulSend() throws Exception {
+        when(comment.getBody()).thenReturn("@security secalert Subject\n\nDescription");
+        setupSubject("Subject");
+        setupIssueComments();
+        when(mailSender.sendNewEmail(anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(Optional.of("abc123"));
+        doThrow(new IOException("Comment unavailable")).when(command.dueDates).sent(payload);
+
+        command.run(payload);
+
+        verify(issue).addLabels(Status.CVE_REQUESTED.toLabel());
+        verify(comment).createReaction(ReactionContent.PLUS_ONE);
+    }
+
+    @Test
+    void retryOnlyUpdatesTheDate() throws Exception {
+        var retry = new DueDateCommand();
+        retry.dueDates = command.dueDates;
+        when(comment.getBody()).thenReturn("@security due-date");
+        when(retry.dueDates.retry(payload, issue)).thenReturn(true);
+
+        retry.run(payload);
+
+        verify(retry.dueDates).retry(payload, issue);
+        verify(comment).createReaction(ReactionContent.PLUS_ONE);
+        verifyNoInteractions(mailSender);
     }
 
     @Test
@@ -134,6 +254,7 @@ class SecAlertCommandTest {
         });
 
         SecAlertCommand secondCommand = new SecAlertCommand();
+        secondCommand.dueDates = command.dueDates;
         secondCommand.unparsedArgs = new ArrayList<>(List.of("Race", "Condition"));
         setField(secondCommand, "mailSender", mailSender);
         setField(secondCommand, "secAlertTo", "secalert@redhat.com");
@@ -157,13 +278,15 @@ class SecAlertCommandTest {
 
     @Test
     void newThread_reactsWithThumbsDownWhenSendFails() throws Exception {
-        when(comment.getBody()).thenReturn("@security secalert Some Subject\n\nBody text");
+        when(comment.getBody()).thenReturn("@security secalert Some Subject\n\nCVSS: 7.5");
         setupSubject("Some", "Subject");
         setupIssueComments();
         when(mailSender.sendNewEmail(anyString(), anyString(), anyString(), anyString())).thenReturn(Optional.empty());
 
         command.run(payload);
 
+        verify(command.dueDates, never()).sent(any());
+        verify(payload.getRepository(), never()).getIssue(anyInt());
         verify(comment).createReaction(ReactionContent.MINUS_ONE);
         verify(issue, never()).comment(anyString());
     }
@@ -183,16 +306,18 @@ class SecAlertCommandTest {
 
     @Test
     void existingThread_repliesToSecAlertReplyToAddress() throws Exception {
-        when(comment.getBody()).thenReturn("@security secalert\n\nThis is a follow-up reply.");
+        when(comment.getBody()).thenReturn("@security secalert\n\nCVSS: 7.5 High");
         setupIssueComments(Constants.SECALERT_THREAD_ID_PREFIX + " abc123def456");
         when(mailSender.sendThreadedEmail("abc123def456", "secalert@redhat.atlassian.net",
-                "keycloak-security@googlegroups.com", "This is a follow-up reply."))
+                "keycloak-security@googlegroups.com", "CVSS: 7.5 High"))
                 .thenReturn(true);
 
         command.run(payload);
 
+        verify(command.dueDates, never()).sent(any());
+        verify(payload.getRepository(), never()).getIssue(anyInt());
         verify(mailSender).sendThreadedEmail("abc123def456", "secalert@redhat.atlassian.net",
-                "keycloak-security@googlegroups.com", "This is a follow-up reply.");
+                "keycloak-security@googlegroups.com", "CVSS: 7.5 High");
         verify(mailSender, never()).sendNewEmail(anyString(), anyString(), anyString(), anyString());
         verify(issue, never()).removeLabels(any(String[].class));
         verify(issue, never()).addLabels(any(String[].class));
@@ -207,6 +332,8 @@ class SecAlertCommandTest {
 
         command.run(payload);
 
+        verify(command.dueDates, never()).sent(any());
+        verify(payload.getRepository(), never()).getIssue(anyInt());
         verify(comment).createReaction(ReactionContent.MINUS_ONE);
     }
 
